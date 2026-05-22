@@ -1,311 +1,509 @@
 "use client";
 
-import { useState } from "react";
-import { questions, TOPICS } from "../data/questions";
+import { useMemo, useState } from "react";
+import dynamic from "next/dynamic";
+import { problems, TEST_HELPERS } from "../data/problems";
+
+// Monaco needs to be client-only.
+const MonacoEditor = dynamic(() => import("@monaco-editor/react"), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-full w-full items-center justify-center bg-slate-900 text-sm text-slate-400">
+      Loading editor…
+    </div>
+  ),
+});
 
 export default function Home() {
-  // Screen: 'start' | 'quiz' | 'result'
-  const [screen, setScreen] = useState("start");
+  const [screen, setScreen] = useState("start"); // 'start' | 'solve'
+  const [current, setCurrent] = useState(0);
 
-  // Quiz progress state
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [selectedIndex, setSelectedIndex] = useState(null); // option chosen
-  const [locked, setLocked] = useState(false);              // answer committed?
-  const [score, setScore] = useState(0);
+  // One editor buffer per problem, initialized to the starter code.
+  const [code, setCode] = useState(() => problems.map((p) => p.starterCode));
 
-  // Per-question correctness for the topic breakdown on the result screen
-  // each entry: { topic, correct: boolean }
-  const [answers, setAnswers] = useState([]);
+  // Run state
+  const [output, setOutput] = useState("");
+  const [outputKind, setOutputKind] = useState("idle"); // 'idle'|'pass'|'fail'|'error'
+  const [running, setRunning] = useState(false);
 
-  // Small animation key so each new question fades in
-  const [fadeKey, setFadeKey] = useState(0);
+  // Track solved problems (this session only — resets on refresh)
+  const [solved, setSolved] = useState(() => new Set());
 
-  const total = questions.length;
-  const currentQuestion = questions[currentIndex];
+  const problem = problems[current];
+  const isSolved = solved.has(current);
 
-  function startQuiz() {
-    setScreen("quiz");
-    setCurrentIndex(0);
-    setSelectedIndex(null);
-    setLocked(false);
-    setScore(0);
-    setAnswers([]);
-    setFadeKey((k) => k + 1);
+  const stats = useMemo(
+    () => ({ solved: solved.size, total: problems.length }),
+    [solved]
+  );
+
+  function startSolving() {
+    setScreen("solve");
+    setCurrent(0);
+    setOutput("");
+    setOutputKind("idle");
   }
 
-  function chooseOption(optionIndex) {
-    if (locked) return; // already answered
-    const isCorrect = optionIndex === currentQuestion.correctIndex;
-    setSelectedIndex(optionIndex);
-    setLocked(true);
-    if (isCorrect) setScore((s) => s + 1);
-    setAnswers((prev) => [
-      ...prev,
-      { topic: currentQuestion.topic, correct: isCorrect }
-    ]);
+  function selectProblem(idx) {
+    setCurrent(idx);
+    setOutput("");
+    setOutputKind("idle");
   }
 
-  function nextQuestion() {
-    if (currentIndex + 1 >= total) {
-      setScreen("result");
-      return;
+  function resetCurrentCode() {
+    setCode((prev) => {
+      const next = [...prev];
+      next[current] = problems[current].starterCode;
+      return next;
+    });
+    setOutput("");
+    setOutputKind("idle");
+  }
+
+  function updateCode(value) {
+    setCode((prev) => {
+      const next = [...prev];
+      next[current] = value ?? "";
+      return next;
+    });
+  }
+
+  async function run({ withTests }) {
+    if (running) return;
+    setRunning(true);
+    setOutput("Compiling & running on JetBrains Kotlin servers…");
+    setOutputKind("idle");
+
+    const userCode = code[current];
+    const fullCode = withTests
+      ? `${userCode}\n\n${TEST_HELPERS}\n\nfun main() {\n${problem.testCode}\n}\n`
+      : userCode;
+
+    try {
+      const res = await fetch("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: fullCode }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setOutput(
+          `Could not reach the Kotlin compiler.\n${data?.error ?? ""}\n${data?.detail ?? ""}`.trim()
+        );
+        setOutputKind("error");
+        return;
+      }
+
+      const { text, kind, allPassed } = formatResult(data, withTests);
+      setOutput(text);
+      setOutputKind(kind);
+      if (withTests && allPassed) {
+        setSolved((prev) => {
+          const next = new Set(prev);
+          next.add(current);
+          return next;
+        });
+      }
+    } catch (e) {
+      setOutput(`Network error: ${e?.message ?? e}`);
+      setOutputKind("error");
+    } finally {
+      setRunning(false);
     }
-    setCurrentIndex((i) => i + 1);
-    setSelectedIndex(null);
-    setLocked(false);
-    setFadeKey((k) => k + 1);
-  }
-
-  function restart() {
-    setScreen("start");
-    setCurrentIndex(0);
-    setSelectedIndex(null);
-    setLocked(false);
-    setScore(0);
-    setAnswers([]);
   }
 
   return (
-    <main className="min-h-screen bg-gradient-to-br from-indigo-50 via-white to-purple-50 px-4 py-8 sm:py-12">
-      <div className="mx-auto w-full max-w-2xl">
-        {screen === "start" && <StartScreen onStart={startQuiz} />}
-        {screen === "quiz" && (
-          <QuizScreen
-            key={fadeKey}
-            question={currentQuestion}
-            index={currentIndex}
-            total={total}
-            selectedIndex={selectedIndex}
-            locked={locked}
-            score={score}
-            answeredCount={answers.length}
-            onChoose={chooseOption}
-            onNext={nextQuestion}
-          />
-        )}
-        {screen === "result" && (
-          <ResultScreen score={score} total={total} answers={answers} onRestart={restart} />
-        )}
-      </div>
+    <main className="min-h-screen bg-gradient-to-br from-indigo-50 via-white to-purple-50">
+      {screen === "start" ? (
+        <StartScreen total={problems.length} onStart={startSolving} />
+      ) : (
+        <SolveScreen
+          problem={problem}
+          problems={problems}
+          current={current}
+          onSelect={selectProblem}
+          code={code[current]}
+          onCodeChange={updateCode}
+          onReset={resetCurrentCode}
+          onRun={() => run({ withTests: false })}
+          onTest={() => run({ withTests: true })}
+          running={running}
+          output={output}
+          outputKind={outputKind}
+          isSolved={isSolved}
+          solvedSet={solved}
+          stats={stats}
+          onPrev={() => selectProblem(Math.max(0, current - 1))}
+          onNext={() => selectProblem(Math.min(problems.length - 1, current + 1))}
+          onHome={() => setScreen("start")}
+        />
+      )}
     </main>
   );
 }
 
-/* ---------------- Start Screen ---------------- */
+/* ----------------- Start Screen ----------------- */
 
-function StartScreen({ onStart }) {
+function StartScreen({ total, onStart }) {
   return (
-    <div className="animate-fade-in rounded-3xl bg-white p-8 shadow-xl ring-1 ring-indigo-100 sm:p-12">
-      <div className="text-center">
-        <div className="mx-auto mb-6 inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 text-2xl font-bold text-white shadow-lg">
-          Kt
+    <div className="mx-auto flex min-h-screen w-full max-w-2xl items-center px-4 py-12">
+      <div className="w-full animate-fade-in rounded-3xl bg-white p-8 shadow-xl ring-1 ring-indigo-100 sm:p-12">
+        <div className="text-center">
+          <div className="mx-auto mb-6 inline-flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 text-2xl font-bold text-white shadow-lg">
+            Kt
+          </div>
+          <h1 className="bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-3xl font-extrabold tracking-tight text-transparent sm:text-4xl">
+            Kotlin Practice
+          </h1>
+          <p className="mt-4 text-base text-slate-600 sm:text-lg">
+            {total} hands-on coding problems. Write Kotlin in the editor, run it on real
+            JetBrains servers, and watch hidden test cases tell you if you got it right.
+          </p>
+          <p className="mt-2 text-sm italic text-indigo-500">
+            You've already aced the basics — time to write real code.
+          </p>
+          <button
+            onClick={onStart}
+            className="mt-8 inline-flex w-full items-center justify-center rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 px-6 py-4 text-base font-semibold text-white shadow-lg shadow-indigo-200 transition hover:from-indigo-500 hover:to-purple-500 hover:shadow-xl active:scale-[0.98] sm:w-auto sm:px-12"
+          >
+            Start Coding
+          </button>
         </div>
-        <h1 className="bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-3xl font-extrabold tracking-tight text-transparent sm:text-4xl">
-          Kotlin Practice Quiz
-        </h1>
-        <p className="mt-4 text-base text-slate-600 sm:text-lg">
-          100 beginner Kotlin questions — pick the right answer for each.
-        </p>
-        <p className="mt-2 text-sm italic text-indigo-500">
-          You've got this. One question at a time.
-        </p>
-        <button
-          onClick={onStart}
-          className="mt-8 inline-flex w-full items-center justify-center rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 px-6 py-4 text-base font-semibold text-white shadow-lg shadow-indigo-200 transition hover:from-indigo-500 hover:to-purple-500 hover:shadow-xl active:scale-[0.98] sm:w-auto sm:px-12"
-        >
-          Start Quiz
-        </button>
       </div>
     </div>
   );
 }
 
-/* ---------------- Quiz Screen ---------------- */
+/* ----------------- Solve Screen ----------------- */
 
-function QuizScreen({
-  question,
-  index,
-  total,
-  selectedIndex,
-  locked,
-  score,
-  answeredCount,
-  onChoose,
-  onNext
+function SolveScreen({
+  problem,
+  problems,
+  current,
+  onSelect,
+  code,
+  onCodeChange,
+  onReset,
+  onRun,
+  onTest,
+  running,
+  output,
+  outputKind,
+  isSolved,
+  solvedSet,
+  stats,
+  onPrev,
+  onNext,
+  onHome,
 }) {
-  const progress = ((index + (locked ? 1 : 0)) / total) * 100;
-  const correctIndex = question.correctIndex;
-
   return (
-    <div className="animate-fade-in">
-      {/* Top bar: progress + score */}
-      <div className="mb-4 flex items-center justify-between text-sm font-medium text-slate-700">
-        <span>
-          Question <span className="text-indigo-600">{index + 1}</span> of {total}
-        </span>
-        <span className="rounded-full bg-white px-3 py-1 shadow ring-1 ring-indigo-100">
-          Score:{" "}
-          <span className="font-bold text-indigo-600">{score}</span>
-          <span className="text-slate-400">/{answeredCount}</span>
-        </span>
+    <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:py-8">
+      {/* Top bar */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <button
+          onClick={onHome}
+          className="flex items-center gap-2 text-sm font-semibold text-indigo-600 transition hover:text-indigo-700"
+        >
+          <span className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 text-sm font-bold text-white shadow">
+            Kt
+          </span>
+          Kotlin Practice
+        </button>
+        <div className="rounded-full bg-white px-4 py-1.5 text-sm font-medium text-slate-700 shadow ring-1 ring-indigo-100">
+          Solved <span className="font-bold text-indigo-600">{stats.solved}</span>
+          <span className="text-slate-400"> / {stats.total}</span>
+        </div>
       </div>
 
-      {/* Progress bar */}
-      <div className="mb-6 h-2 w-full overflow-hidden rounded-full bg-indigo-100">
-        <div
-          className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-300"
-          style={{ width: `${progress}%` }}
-        />
-      </div>
-
-      {/* Question card */}
-      <div className="rounded-3xl bg-white p-6 shadow-xl ring-1 ring-indigo-100 sm:p-8">
-        <span className="inline-block rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-indigo-600">
-          {question.topic}
-        </span>
-        <h2 className="mt-3 text-lg font-semibold leading-snug text-slate-900 sm:text-xl">
-          {question.question}
-        </h2>
-
-        {/* Options */}
-        <div className="mt-6 space-y-3">
-          {question.options.map((opt, i) => {
-            const letter = String.fromCharCode(65 + i); // A, B, C, D
-            const isSelected = selectedIndex === i;
-            const isCorrect = i === correctIndex;
-
-            // Default styles
-            let styles =
-              "border-slate-200 bg-white hover:border-indigo-300 hover:bg-indigo-50";
-            let letterStyles = "bg-slate-100 text-slate-600";
-
-            if (locked) {
-              if (isCorrect) {
-                styles = "border-green-400 bg-green-50";
-                letterStyles = "bg-green-500 text-white";
-              } else if (isSelected && !isCorrect) {
-                styles = "border-red-400 bg-red-50";
-                letterStyles = "bg-red-500 text-white";
-              } else {
-                styles = "border-slate-200 bg-white opacity-60";
-              }
-            }
-
-            return (
-              <button
-                key={i}
-                onClick={() => onChoose(i)}
-                disabled={locked}
-                className={`flex w-full items-center gap-3 rounded-2xl border-2 px-4 py-3 text-left text-sm font-medium text-slate-800 transition disabled:cursor-not-allowed sm:text-base ${styles}`}
-              >
-                <span
-                  className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full text-sm font-bold ${letterStyles}`}
-                >
-                  {letter}
-                </span>
-                <span>{opt}</span>
-              </button>
-            );
-          })}
+      <div className="grid gap-4 lg:grid-cols-2">
+        {/* Left: problem panel */}
+        <div className="flex flex-col gap-4">
+          <ProblemPanel problem={problem} current={current} isSolved={isSolved} />
+          <ProblemList
+            problems={problems}
+            current={current}
+            solvedSet={solvedSet}
+            onSelect={onSelect}
+          />
         </div>
 
-        {/* Explanation + Next button */}
-        {locked && (
-          <div className="animate-fade-in mt-6">
-            <div
-              className={`rounded-2xl p-4 text-sm ${
-                selectedIndex === correctIndex
-                  ? "bg-green-50 text-green-900 ring-1 ring-green-200"
-                  : "bg-red-50 text-red-900 ring-1 ring-red-200"
-              }`}
+        {/* Right: editor + output */}
+        <div className="flex flex-col gap-4">
+          <EditorPanel
+            code={code}
+            onCodeChange={onCodeChange}
+            onReset={onReset}
+            onRun={onRun}
+            onTest={onTest}
+            running={running}
+          />
+          <OutputPanel output={output} kind={outputKind} />
+          <div className="flex items-center justify-between gap-3">
+            <button
+              onClick={onPrev}
+              disabled={current === 0}
+              className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <p className="mb-1 font-semibold">
-                {selectedIndex === correctIndex ? "Correct!" : "Not quite."}
-              </p>
-              <p className="leading-relaxed">{question.explanation}</p>
-            </div>
+              ← Previous
+            </button>
+            <span className="text-sm font-medium text-slate-500">
+              Problem {current + 1} of {problems.length}
+            </span>
             <button
               onClick={onNext}
-              className="mt-4 inline-flex w-full items-center justify-center rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 px-6 py-3 text-base font-semibold text-white shadow-lg shadow-indigo-200 transition hover:from-indigo-500 hover:to-purple-500 active:scale-[0.98]"
+              disabled={current === problems.length - 1}
+              className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {index + 1 === total ? "See Results" : "Next Question"}
+              Next →
             </button>
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
 }
 
-/* ---------------- Result Screen ---------------- */
+/* ----------------- Problem Panel ----------------- */
 
-function ResultScreen({ score, total, answers, onRestart }) {
-  const pct = Math.round((score / total) * 100);
-
-  let tier;
-  if (pct >= 90) tier = { title: "Kotlin Pro!", note: "You crushed it. Seriously impressive." };
-  else if (pct >= 70) tier = { title: "Great job!", note: "Strong understanding — a little more polish and you're a pro." };
-  else if (pct >= 50) tier = { title: "Solid start, keep practicing!", note: "Good foundation. Review the misses and run it again." };
-  else tier = { title: "Don't worry, review and try again!", note: "Every expert started here. Read the explanations and retry — you'll level up fast." };
-
-  // Build per-topic breakdown
-  const breakdown = TOPICS.map((topic) => {
-    const forTopic = answers.filter((a) => a.topic === topic);
-    const right = forTopic.filter((a) => a.correct).length;
-    return { topic, right, total: forTopic.length };
-  });
-
+function ProblemPanel({ problem, current, isSolved }) {
   return (
-    <div className="animate-fade-in rounded-3xl bg-white p-6 shadow-xl ring-1 ring-indigo-100 sm:p-10">
-      <div className="text-center">
-        <h2 className="text-2xl font-bold text-slate-700">You scored</h2>
-        <p className="mt-2 bg-gradient-to-r from-indigo-600 to-purple-600 bg-clip-text text-6xl font-extrabold text-transparent sm:text-7xl">
-          {score} <span className="text-3xl text-slate-400 sm:text-4xl">/ {total}</span>
-        </p>
-        <p className="mt-2 text-lg font-semibold text-indigo-600">{pct}%</p>
-
-        <h3 className="mt-6 text-xl font-bold text-slate-900 sm:text-2xl">{tier.title}</h3>
-        <p className="mt-2 text-slate-600">{tier.note}</p>
+    <div className="rounded-3xl bg-white p-6 shadow-xl ring-1 ring-indigo-100">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-indigo-600">
+          #{current + 1}
+        </span>
+        <DifficultyBadge difficulty={problem.difficulty} />
+        <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">
+          {problem.topic}
+        </span>
+        {isSolved && (
+          <span className="ml-auto rounded-full bg-green-100 px-3 py-1 text-xs font-semibold text-green-700">
+            Solved
+          </span>
+        )}
       </div>
+      <h2 className="mt-4 text-xl font-bold text-slate-900 sm:text-2xl">{problem.title}</h2>
+      <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-slate-700 sm:text-base">
+        {problem.description}
+      </p>
 
-      {/* Topic breakdown */}
-      <div className="mt-8">
-        <h4 className="text-sm font-semibold uppercase tracking-wide text-slate-500">
-          Breakdown by topic
-        </h4>
-        <ul className="mt-3 space-y-2">
-          {breakdown.map((row) => {
-            const rowPct = row.total > 0 ? (row.right / row.total) * 100 : 0;
-            return (
+      {problem.examples?.length > 0 && (
+        <div className="mt-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Examples
+          </h3>
+          <ul className="mt-2 space-y-2">
+            {problem.examples.map((ex, i) => (
               <li
-                key={row.topic}
-                className="rounded-2xl bg-slate-50 p-3 ring-1 ring-slate-100"
+                key={i}
+                className="rounded-xl bg-slate-50 p-3 font-mono text-xs text-slate-700 ring-1 ring-slate-100 sm:text-sm"
               >
-                <div className="flex items-center justify-between text-sm font-medium text-slate-700">
-                  <span>{row.topic}</span>
-                  <span className="tabular-nums">
-                    <span className="font-bold text-indigo-600">{row.right}</span>
-                    <span className="text-slate-400"> / {row.total}</span>
-                  </span>
-                </div>
-                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-500"
-                    style={{ width: `${rowPct}%` }}
-                  />
-                </div>
+                <span className="text-indigo-600">{ex.call}</span>
+                <span className="text-slate-400"> → </span>
+                <span className="text-purple-700">{ex.returns}</span>
               </li>
-            );
-          })}
-        </ul>
-      </div>
-
-      <button
-        onClick={onRestart}
-        className="mt-8 inline-flex w-full items-center justify-center rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 px-6 py-3 text-base font-semibold text-white shadow-lg shadow-indigo-200 transition hover:from-indigo-500 hover:to-purple-500 active:scale-[0.98]"
-      >
-        Restart Quiz
-      </button>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
+}
+
+function DifficultyBadge({ difficulty }) {
+  const map = {
+    Easy: "bg-green-100 text-green-700",
+    Medium: "bg-yellow-100 text-yellow-800",
+    "Medium-Hard": "bg-orange-100 text-orange-700",
+    Hard: "bg-red-100 text-red-700",
+  };
+  return (
+    <span
+      className={`rounded-full px-3 py-1 text-xs font-semibold ${
+        map[difficulty] ?? "bg-slate-100 text-slate-700"
+      }`}
+    >
+      {difficulty}
+    </span>
+  );
+}
+
+/* ----------------- Problem List ----------------- */
+
+function ProblemList({ problems, current, solvedSet, onSelect }) {
+  return (
+    <div className="rounded-3xl bg-white p-4 shadow-xl ring-1 ring-indigo-100">
+      <h3 className="px-2 pb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        All problems
+      </h3>
+      <div className="grid max-h-64 grid-cols-5 gap-2 overflow-y-auto sm:grid-cols-8 lg:max-h-48 lg:grid-cols-10">
+        {problems.map((p, i) => {
+          const isCurrent = i === current;
+          const isDone = solvedSet.has(i);
+          let cls =
+            "flex aspect-square items-center justify-center rounded-lg text-xs font-bold transition ring-1";
+          if (isCurrent) cls += " bg-indigo-600 text-white ring-indigo-600 shadow";
+          else if (isDone) cls += " bg-green-100 text-green-700 ring-green-200 hover:bg-green-200";
+          else cls += " bg-slate-50 text-slate-600 ring-slate-200 hover:bg-slate-100";
+          return (
+            <button key={p.id} onClick={() => onSelect(i)} className={cls} title={p.title}>
+              {i + 1}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ----------------- Editor Panel ----------------- */
+
+function EditorPanel({ code, onCodeChange, onReset, onRun, onTest, running }) {
+  return (
+    <div className="overflow-hidden rounded-3xl bg-white shadow-xl ring-1 ring-indigo-100">
+      <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50 px-4 py-2">
+        <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+          Solution.kt
+        </span>
+        <button
+          onClick={onReset}
+          className="text-xs font-medium text-slate-500 transition hover:text-indigo-600"
+        >
+          Reset code
+        </button>
+      </div>
+      <div className="h-[360px] sm:h-[420px]">
+        <MonacoEditor
+          height="100%"
+          defaultLanguage="kotlin"
+          value={code}
+          theme="vs-dark"
+          onChange={onCodeChange}
+          options={{
+            minimap: { enabled: false },
+            fontSize: 14,
+            scrollBeyondLastLine: false,
+            tabSize: 4,
+            insertSpaces: true,
+            automaticLayout: true,
+            wordWrap: "on",
+          }}
+        />
+      </div>
+      <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50 px-4 py-3">
+        <button
+          onClick={onRun}
+          disabled={running}
+          className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-slate-700 shadow ring-1 ring-slate-200 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {running ? "Running…" : "Run"}
+        </button>
+        <button
+          onClick={onTest}
+          disabled={running}
+          className="rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 px-5 py-2 text-sm font-semibold text-white shadow-lg shadow-indigo-200 transition hover:from-indigo-500 hover:to-purple-500 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {running ? "Testing…" : "Run Tests"}
+        </button>
+        <span className="ml-auto text-xs text-slate-400">
+          Run = your code as-is · Run Tests = check against hidden cases
+        </span>
+      </div>
+    </div>
+  );
+}
+
+/* ----------------- Output Panel ----------------- */
+
+function OutputPanel({ output, kind }) {
+  const border = {
+    pass: "ring-green-200",
+    fail: "ring-red-200",
+    error: "ring-red-300",
+    idle: "ring-slate-200",
+  }[kind];
+  const header = {
+    pass: { label: "All tests passed", color: "text-green-700 bg-green-50" },
+    fail: { label: "Some tests failed", color: "text-red-700 bg-red-50" },
+    error: { label: "Compile / runtime error", color: "text-red-700 bg-red-50" },
+    idle: { label: "Output", color: "text-slate-600 bg-slate-50" },
+  }[kind];
+
+  return (
+    <div className={`overflow-hidden rounded-3xl bg-white shadow-xl ring-1 ${border}`}>
+      <div
+        className={`flex items-center justify-between px-4 py-2 text-xs font-semibold uppercase tracking-wide ${header.color}`}
+      >
+        <span>{header.label}</span>
+      </div>
+      <pre className="max-h-72 overflow-auto whitespace-pre-wrap px-4 py-3 font-mono text-xs leading-relaxed text-slate-800 sm:text-sm">
+        {output || "Press Run or Run Tests to see output here."}
+      </pre>
+    </div>
+  );
+}
+
+/* ----------------- Output formatter ----------------- */
+
+function formatResult(data, withTests) {
+  // Compile errors
+  const errorLines = [];
+  if (data?.errors && typeof data.errors === "object") {
+    for (const fileErrs of Object.values(data.errors)) {
+      if (!Array.isArray(fileErrs)) continue;
+      for (const e of fileErrs) {
+        if (e?.severity === "ERROR") {
+          const line = e?.interval?.start?.line;
+          const lineNum = typeof line === "number" ? line + 1 : "?";
+          errorLines.push(`Line ${lineNum}: ${e.message}`);
+        }
+      }
+    }
+  }
+
+  // Program output (may contain <outStream> / <errStream> markers)
+  const rawText = typeof data?.text === "string" ? data.text : "";
+  const stdout = extractTag(rawText, "outStream");
+  const stderr = extractTag(rawText, "errStream");
+
+  const sections = [];
+  if (errorLines.length) sections.push(["Errors", errorLines.join("\n")]);
+  if (stdout.trim()) sections.push(["Output", stdout.replace(/\n$/, "")]);
+  if (stderr.trim()) sections.push(["Stderr", stderr.replace(/\n$/, "")]);
+
+  if (data?.exception) {
+    const msg = data.exception?.message ?? "Unknown exception";
+    const fullName = data.exception?.fullName ?? "Exception";
+    sections.push(["Exception", `${fullName}: ${msg}`]);
+  }
+
+  let text;
+  if (sections.length === 0) {
+    text = "(no output)";
+  } else if (sections.length === 1) {
+    text = sections[0][1];
+  } else {
+    text = sections.map(([h, body]) => `── ${h} ──\n${body}`).join("\n\n");
+  }
+
+  // Classify result
+  let kind = "idle";
+  let allPassed = false;
+  if (errorLines.length || data?.exception) {
+    kind = "error";
+  } else if (withTests) {
+    allPassed = /All tests passed!/.test(stdout);
+    kind = allPassed ? "pass" : "fail";
+  }
+
+  return { text, kind, allPassed };
+}
+
+function extractTag(text, tag) {
+  const re = new RegExp(`<${tag}>([\\s\\S]*?)<\\/${tag}>`, "g");
+  let out = "";
+  let m;
+  while ((m = re.exec(text)) !== null) out += m[1];
+  return out;
 }

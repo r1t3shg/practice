@@ -1,54 +1,52 @@
-# Kotlin Practice Quiz
+# Kotlin Practice
 
-A single-page Next.js app with 100 beginner-friendly Kotlin multiple-choice questions.
-No auth, no database — everything lives in React state and resets on refresh.
+A LeetCode-style practice app for Kotlin. Write your solution in an in-browser code
+editor, hit **Run Tests**, and watch hidden test cases tell you if your function is
+correct. Code is compiled and executed on JetBrains' public Kotlin Playground servers.
 
-## Quick start (from this folder)
+20 progressively harder problems (Medium → Hard) covering control flow, strings,
+collections, loops, and a few classic interview-style puzzles.
+
+No accounts, no database — everything lives in React state and resets on page refresh.
+
+## Quick start
 
 ```bash
 npm install
 npm run dev
 ```
 
-Then open http://localhost:3000.
+Open http://localhost:3000.
 
-## Setting up from scratch (alternative)
+> First-time only: if you didn't run `npm install` after pulling, do that first — this
+> version adds the Monaco editor as a dependency.
 
-If you'd rather scaffold from a clean Next.js template and copy the source files in:
+## How it works
 
-```bash
-# 1. Create the Next.js app
-npx create-next-app@latest kotlin-quiz \
-  --js --app --tailwind --eslint --src-dir=false --import-alias="@/*"
-
-cd kotlin-quiz
-
-# 2. (Tailwind is already configured by create-next-app when you pass --tailwind.)
-#    If you skipped that flag, install Tailwind manually:
-# npm install -D tailwindcss postcss autoprefixer
-# npx tailwindcss init -p
-
-# 3. Replace / add the files from this project:
-#    - app/page.jsx
-#    - app/layout.jsx
-#    - app/globals.css
-#    - data/questions.js
-#    - tailwind.config.js   (make sure `content` includes "./data/**/*.{js,jsx}")
-
-# 4. Run the dev server
-npm run dev
-```
+- **Editor**: Monaco (the editor that powers VS Code), loaded client-side via
+  `@monaco-editor/react`.
+- **Runner**: a thin Next.js Route Handler at `app/api/run/route.js` POSTs the user's
+  code to JetBrains' public Kotlin compiler API
+  (`https://api.kotlinlang.org/api/<version>/compiler/run`). Doing this server-side
+  avoids CORS issues.
+- **Run** sends your code as-is — useful for experimenting with your own `main()`.
+- **Run Tests** appends a shared `check` / `summary` helper plus a per-problem test
+  driver that calls your function with hidden test cases and prints `PASS` / `FAIL`.
+  When every test passes, the problem is marked solved for the session.
 
 ## Folder structure
 
 ```
-kotlin-practice-quiz/
+practice/
 ├── app/
-│   ├── layout.jsx        # Root layout + global styles
-│   ├── page.jsx          # The entire quiz UI (start / quiz / result)
-│   └── globals.css       # Tailwind directives + fade-in animation
+│   ├── api/
+│   │   └── run/
+│   │       └── route.js     # Proxies code to JetBrains Kotlin compiler API
+│   ├── layout.jsx           # Root layout
+│   ├── page.jsx             # Start screen + problem solving UI
+│   └── globals.css          # Tailwind + fade-in animation
 ├── data/
-│   └── questions.js      # All 100 questions + topic list
+│   └── problems.js          # 20 problems with starter code + hidden tests
 ├── tailwind.config.js
 ├── postcss.config.js
 ├── next.config.js
@@ -56,30 +54,30 @@ kotlin-practice-quiz/
 └── package.json
 ```
 
-## How it works
+## Problem set
 
-- One route only: `app/page.jsx`.
-- State is managed entirely with `useState`:
-  - `screen` — `"start" | "quiz" | "result"`
-  - `currentIndex`, `selectedIndex`, `locked` — current question state
-  - `score`, `answers` — running tally + per-topic breakdown
-- Picking an answer locks it, colors the chosen option (green if right, red if wrong),
-  highlights the correct option in green when you got it wrong, and reveals the explanation
-  plus a **Next Question** button.
-- After question 100 you see your final score, a friendly message based on tier, a per-topic
-  breakdown, and a **Restart Quiz** button.
+20 problems, roughly in increasing difficulty. A handful of classic puzzles
+(Two Sum, Caesar Cipher, Balanced Brackets, Roman to Integer, Run-Length Encoding,
+First Non-Repeating Character, Anagram Check, …) sit alongside core Kotlin practice
+(palindrome check, FizzBuzz, fib, GCD, word frequency).
 
-## Topic coverage
+Each problem provides:
+- A short problem statement
+- A few visible example calls
+- A function stub (signature only — fill in the body)
+- Hidden test cases that the **Run Tests** button checks
 
-| Range  | Topic         |
-| ------ | ------------- |
-| 1–15   | Basics        |
-| 16–30  | Data Types    |
-| 31–40  | Operators     |
-| 41–50  | Strings       |
-| 51–65  | Control Flow  |
-| 66–78  | Functions     |
-| 79–88  | Null Safety   |
-| 89–100 | Collections   |
+## Customising
 
-Have fun learning Kotlin!
+- **Kotlin version**: tweak `KOTLIN_VERSION` in `app/api/run/route.js` if you want a
+  newer/older Kotlin runtime. The JetBrains service hosts many versions.
+- **Add your own problems**: append entries to `data/problems.js` following the same
+  shape `{ id, title, difficulty, topic, description, examples, starterCode, testCode }`.
+  `testCode` is appended inside a generated `fun main() { ... }`, after `TEST_HELPERS`.
+
+## Notes
+
+- No `.env` is required for development.
+- The compiler service is public and unauthenticated; please be a polite citizen and
+  don't spam it.
+- This is a learning tool — there's no rate limiting, no auth, no persistence.
